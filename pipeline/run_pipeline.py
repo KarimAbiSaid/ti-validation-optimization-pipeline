@@ -85,6 +85,40 @@ def _tier_cost(electrode_names, electrode_tiers: dict, tier_weights: dict) -> fl
     return cost
 
 
+def _canonical_polarity(ch: tuple, cap_pos: dict) -> tuple:
+    """Relabel a channel's (electrode_a, electrode_b) pair so "+" is always
+    the anatomically consistent electrode, not whichever happened to win an
+    arbitrary combinatorial ordering. TI.get_maxTI() is fully invariant to
+    a channel's polarity (verified: swapping +/- within a channel
+    reproduces the identical field everywhere), so this never changes any
+    computed field, score, or search result — purely a reporting/labeling
+    fix, applied once the winning montage is already decided.
+
+    Convention: along whichever of left-right / anterior-posterior is the
+    pair's DOMINANT separation axis (larger absolute coordinate
+    difference) — "+" is the more LEFT electrode for a left-right-dominant
+    pair, or the more ANTERIOR electrode for an anterior-posterior-
+    dominant pair. Matters for TI specifically because the two channels'
+    AC carriers run in antiphase during part of the envelope cycle, so a
+    consistent anatomical polarity convention across both channels (e.g.
+    both channels' "+" on the anterior/left side) is physically meaningful
+    in a way it wouldn't be for a single DC-like channel.
+
+    Sign convention verified against real cap coordinates (not assumed):
+    negative x = left, positive x = right (checked Fp1/Fp2, F7/F8, C3/C4,
+    P3/P4, O1/O2, T7/T8 — all 6 pairs agree); positive y = anterior,
+    negative y = posterior (Fpz y=+102 vs Oz y=-84)."""
+    a, b = ch
+    if a not in cap_pos or b not in cap_pos:
+        return ch   # position unknown (e.g. reference electrode) — leave as-is
+    dx = cap_pos[a][0] - cap_pos[b][0]
+    dy = cap_pos[a][1] - cap_pos[b][1]
+    if abs(dx) >= abs(dy):
+        return (a, b) if dx < 0 else (b, a)   # "+" = more left (smaller x)
+    else:
+        return (a, b) if dy > 0 else (b, a)   # "+" = more anterior (larger y)
+
+
 def header(title: str) -> None:
     print(f"\n{'='*60}\n  {title}\n{'='*60}")
 
@@ -1163,13 +1197,11 @@ def run_exhaustive_cap_optimization(cfg: PipelineConfig, force: bool = False,
     # A montage is rejected if ANY two of its four active electrodes are adjacent.
     adj_elec_pairs: set = set()
 
-    # Electrode positions are needed for adjacency filtering, the quadrant
-    # constraint (both below), and the hierarchical search (STEP 3) —
-    # parsed once, reused by whichever (or all) are enabled.
-    _cap_pos: dict = {}
-    if (cfg.optimizer.no_adjacent_electrodes or cfg.optimizer.use_hierarchical_search
-            or cfg.optimizer.use_quadrant_constraint):
-        _cap_pos = _load_cap_positions(cfg.eeg_csv_path)
+    # Electrode positions — needed unconditionally now (canonical-polarity
+    # relabeling, below STEP 3, applies to every run), and also by adjacency
+    # filtering, the quadrant constraint, and the hierarchical search when
+    # those are enabled. Parsed once, reused by all of them.
+    _cap_pos: dict = _load_cap_positions(cfg.eeg_csv_path)
 
     if cfg.optimizer.no_adjacent_electrodes:
         # Use hardcoded adjacency for known caps; fall back to geometry otherwise.
@@ -1662,6 +1694,17 @@ def run_exhaustive_cap_optimization(cfg: PipelineConfig, force: bool = False,
             print(f"\n  Level {tier_level_used} search met the hard constraint.")
 
     best_ch1, best_ch2, best_score = final["best_ch1"], final["best_ch2"], final["best_score"]
+
+    # Canonical polarity labeling (always applied — see _canonical_polarity's
+    # docstring for why this is safe: never changes the computed field,
+    # score, or which montage won, only which electrode is reported "+" vs
+    # "-" within each channel). Applied once, here, so every downstream
+    # consumer (console output below, the amplitude sweep, the saved
+    # full-brain field, results.json's best_montage, and therefore the GUI
+    # that reads it) inherits the same consistent labeling automatically.
+    if best_ch1 is not None:
+        best_ch1 = _canonical_polarity(best_ch1, _cap_pos)
+        best_ch2 = _canonical_polarity(best_ch2, _cap_pos)
 
     print(f"\n  ══ Best montage (electrode locations) ══")
     print(f"  Ch1: {best_ch1[0]}+ / {best_ch1[1]}-  @ {cfg.electrode.current_mA} mA")

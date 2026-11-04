@@ -50,11 +50,14 @@ def _run_sync_job(job_dir: str, subject_ids: list[str], folder_tags: list[str], 
     def cb(line):
         log_lines.append(line)
         now = time.time()
-        # Throttled to ~4 writes/sec — sync_subject_data can call this once
-        # PER EXTRACTED FILE (hundreds+ for a big subject), and rewriting
-        # the whole status.json that often is wasted I/O for no
-        # perceptible difference in a UI that polls every second anyway.
-        if now - last_write[0] > 0.25:
+        # Throttled to match the poller's own 1s interval (dd-sync-poll-
+        # interval) — sync_subject_data can call this once PER EXTRACTED
+        # FILE (hundreds+ for a big subject), and writing status.json any
+        # faster than the UI actually re-checks it is both wasted I/O and
+        # extra chances to collide with that same poll read on Windows
+        # (see job_runner._write_status's retry — this just means fewer
+        # races for it to ever need to retry).
+        if now - last_write[0] > 1.0:
             jr.report_progress(job_dir, log=log_lines[-300:])
             last_write[0] = now
 

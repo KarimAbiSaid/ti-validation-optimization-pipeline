@@ -51,7 +51,7 @@ def validate_name(name: str) -> str | None:
 
 
 def list_presets() -> list[dict]:
-    """[{"name", "path", "created_at", "cap_path", "roi_name", "non_roi_name"}]
+    """[{"name", "path", "created_at", "cap_name", "roi_name", "non_roi_name"}]
     — a summary per preset for a picker dropdown/table, newest first.
     Unreadable files are skipped, not errors (same "don't block on one bad
     file" convention as everything else that lists a directory here)."""
@@ -69,7 +69,7 @@ def list_presets() -> list[dict]:
             "name": p.stem,
             "path": str(p),
             "created_at": data.get("created_at", ""),
-            "cap_path": data.get("cap_path", ""),
+            "cap_name": data.get("cap_name", ""),
             "roi_name": data.get("roi_name", ""),
             "non_roi_name": data.get("non_roi_name", ""),
         })

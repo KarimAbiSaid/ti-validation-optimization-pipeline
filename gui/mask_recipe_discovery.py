@@ -211,6 +211,15 @@ def build_missing_masks(subject_ids: list[str], masks: dict, mask_names: list[st
     out = []
     for sid in subject_ids:
         for name in mask_names:
+            # Same "already there -> don't even need a recipe" leniency
+            # _resolve_build_order already gives a combine's SOURCES (see
+            # its own docstring) — applied here too for the TOP-LEVEL
+            # requested name, so a mask that's simply already on disk for
+            # this subject (e.g. built by hand, or referenced in a
+            # preference that only needed a real recipe for subjects who
+            # DIDN'T have it yet) never has to be in `masks` at all.
+            if os.path.isfile(discovery.expected_mask_path(sid, name, project_dir)):
+                continue
             try:
                 order = _resolve_build_order(masks, name)
             except ValueError as e:

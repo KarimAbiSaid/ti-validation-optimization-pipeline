@@ -53,7 +53,21 @@ def _write_status(job_dir: str, **fields) -> None:
     tmp_path = path + ".tmp"
     with open(tmp_path, "w") as f:
         json.dump(current, f, indent=2)
-    os.replace(tmp_path, path)  # atomic — pollers never see a half-written file
+    # os.replace() is unconditionally atomic on POSIX, but on Windows it can
+    # raise PermissionError/WinError 5 if another handle (e.g. the GUI's own
+    # polling read_status() call, from a different thread) has the
+    # destination file open at that exact instant — a brief, harmless race,
+    # not a real failure. A few short retries clear it without the caller
+    # (a background job thread) ever seeing it; a no-op on POSIX, where this
+    # exception doesn't occur here.
+    for attempt in range(5):
+        try:
+            os.replace(tmp_path, path)  # atomic — pollers never see a half-written file
+            return
+        except PermissionError:
+            if attempt == 4:
+                raise
+            time.sleep(0.02 * (attempt + 1))
 
 
 def report_progress(job_dir: str, **fields) -> None:

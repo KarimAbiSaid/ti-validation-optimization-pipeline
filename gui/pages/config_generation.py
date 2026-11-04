@@ -363,7 +363,10 @@ layout = html.Div([
     html.H3("Cap"),
     html.Div([
         dcc.Dropdown(id="cg-cap-dropdown", placeholder="Default (Okamoto 10-20, registered by charm)"),
-    ], style={"maxWidth": "480px", "marginBottom": "1.5rem"}),
+    ], style={"maxWidth": "480px", "marginBottom": "0.5rem"}),
+    html.Button("Register cap for selected subject(s)", id="cg-register-cap-btn", n_clicks=0,
+               style={"marginBottom": "0.5rem"}),
+    dcc.Loading(html.Div(id="cg-register-cap-result", style={"marginBottom": "1.5rem"})),
 
     html.H3("Goals"),
     dcc.Checklist(
@@ -776,23 +779,66 @@ def _load_subjects(_):
 
 @callback(Output("cg-cap-dropdown", "options"), Input("cg-subject-dropdown", "value"))
 def _load_caps(subject_ids):
-    """Caps actually REGISTERED for the selected subject(s) — m2m_{id}/
-    eeg_positions/*.csv — not generic MNI-space templates (list_available_caps()
-    would show every cap that exists project-wide, regardless of whether any
-    selected subject has it registered; a custom-registered cap that isn't
-    one of those templates would never show up at all). Union across
-    subjects if more than one is selected; the Subject Readiness table below
-    flags whichever subjects are actually missing the chosen cap. Only the
-    filename stem matters downstream (build_config()/registered_cap_path()
-    both re-derive the per-subject path from it), so any one subject's path
-    for a given cap name is an equally valid dropdown value."""
-    if not subject_ids:
-        return []
+    """Union of caps actually REGISTERED for the selected subject(s)
+    (m2m_{id}/eeg_positions/*.csv) and every MNI-space TEMPLATE cap
+    available project-wide (project caps + SimNIBS built-ins) — so a cap
+    that isn't registered for any selected subject yet is still pickable;
+    "Register cap" below registers it for whichever subjects need it,
+    same pattern as "Build missing masks" for ROI/non-ROI. A registered
+    path is preferred over the template path when both exist for the same
+    name (doesn't matter which — only the filename stem matters downstream,
+    build_config()/registered_cap_path() both re-derive the per-subject
+    path from it), and Subject Readiness below still flags any selected
+    subject actually missing it regardless of which one populated this
+    dropdown."""
     seen = {}
-    for sid in subject_ids:
+    for sid in (subject_ids or []):
         for c in cap_discovery.list_registered_caps(sid):
             seen.setdefault(c["name"], c["path"])
+    for c in cap_discovery.list_available_caps():
+        seen.setdefault(c["name"], c["path"])
     return [{"label": name, "value": path} for name, path in sorted(seen.items())]
+
+
+@callback(
+    Output("cg-register-cap-result", "children"),
+    Input("cg-register-cap-btn", "n_clicks"),
+    State("cg-subject-dropdown", "value"),
+    State("cg-cap-dropdown", "value"),
+    prevent_initial_call=True,
+)
+def _on_register_cap_click(_n_clicks, subject_ids, cap_value):
+    if not subject_ids:
+        return html.Div("Select at least one subject first.", style={"color": "#a00"})
+    if not cap_value:
+        return html.Div("Select a cap first.", style={"color": "#a00"})
+
+    source_path, err = _resolve_source_cap_path(cap_value)
+    if err:
+        return html.Div(f"✗ {err}", style={"color": "#a00"})
+
+    matrix = cap_discovery.cap_registration_matrix(subject_ids, source_path)
+    needs_registration = [sid for sid in subject_ids if not matrix[sid]["registered"]]
+    if not needs_registration:
+        return html.Div("✓ already registered for every selected subject — nothing to do.",
+                        style={"color": "#060"})
+
+    not_ready = [sid for sid in needs_registration if not matrix[sid]["ready"]]
+    to_register = [sid for sid in needs_registration if sid not in not_ready]
+    results = cap_discovery.register_cap_for_subjects(to_register, source_path) if to_register else []
+
+    rows = [{"subject": r["subject_id"], "status": "✓ registered" if r["success"] else "✗ failed",
+            "detail": r.get("error") or ""} for r in results]
+    rows += [{"subject": sid, "status": "✗ not ready",
+             "detail": "missing: " + ", ".join(matrix[sid]["missing"])} for sid in not_ready]
+    return _styled_table("cg-register-cap-results-table", [
+        {"name": "Subject", "id": "subject"},
+        {"name": "Status", "id": "status"},
+        {"name": "Detail", "id": "detail"},
+    ], data=rows, style_data_conditional=[
+        {"if": {"filter_query": '{status} contains "failed"'}, "backgroundColor": "#ffe0e0"},
+        {"if": {"filter_query": '{status} contains "not ready"'}, "backgroundColor": "#ffe0e0"},
+    ])
 
 
 # ═════════════════════════════════════════════════════════════════════════════
@@ -1447,7 +1493,12 @@ def _on_save_preference_click(_n_clicks, preset_name, overwrite_value, registere
         return error
 
     data = {
-        "cap_path": cap_path,
+        # Bare name, not the resolved absolute path — re-resolved fresh
+        # against whatever machine applies this preference (see
+        # one_shot_discovery._resolve_cap_path), so the preference stays
+        # usable across clones/colleagues instead of baking in a path
+        # specific to this machine.
+        "cap_name": cap_discovery.cap_stem(cap_path),
         "roi_name": roi_name,
         "non_roi_name": non_roi_name,
         "masks": frozen_masks,

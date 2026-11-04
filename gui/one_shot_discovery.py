@@ -67,6 +67,22 @@ def _resolve_recipe(masks: dict, name: str | None) -> tuple[str | None, dict]:
     return recipe.get("atlas"), recipe.get("label_ids") or {}
 
 
+def _resolve_cap_path(cap_name: str | None) -> tuple[str | None, str | None]:
+    """cap_name (e.g. "acticap_64") -> (local MNI-space source path, error)
+    — re-resolved fresh against THIS machine's project caps + SimNIBS
+    built-ins every time, never a path baked into the preference itself
+    (an absolute path saved once wouldn't survive the preference moving to
+    a different clone/machine — see cap_discovery.list_available_caps()).
+    Returns (None, error) if cap_name is unset or isn't found here."""
+    if not cap_name:
+        return None, "no cap_name in preference"
+    match = next((c for c in cap_discovery.list_available_caps() if c["name"] == cap_name), None)
+    if match is None:
+        return None, (f'cap "{cap_name}" has no matching MNI-space source in project caps or '
+                      "SimNIBS built-ins on this machine")
+    return match["path"], None
+
+
 def preview_preference_for_subject(subject_id: str, preference: dict, run_charm_locally: bool,
                                    project_dir: str = PROJECT_DIR) -> dict:
     """Read-only dry run — same checks apply_preference_to_subject() makes
@@ -74,8 +90,8 @@ def preview_preference_for_subject(subject_id: str, preference: dict, run_charm_
     to show, BEFORE Apply is clicked, what's already done vs what applying
     would actually do. Returns {"subject_id", "charm": {"status": "done" |
     "will_run_locally" | "needs_manual"}, "masks": [{"name","exists"}, ...],
-    "cap_registered": bool | None (None if the preference has no cap_path
-    at all)}."""
+    "cap_registered": bool | None (None if the preference has no cap_name,
+    or that cap isn't found on this machine)}."""
     charm_st = charm_discovery.charm_status(subject_id, project_dir)
     if charm_st["m2m_complete"]:
         charm_status = "done"
@@ -89,7 +105,7 @@ def preview_preference_for_subject(subject_id: str, preference: dict, run_charm_
         for name in _referenced_mask_names(preference)
     ]
 
-    cap_path = preference.get("cap_path")
+    cap_path, _cap_err = _resolve_cap_path(preference.get("cap_name"))
     cap_registered = None
     if cap_path:
         reg = cap_discovery.cap_registration_matrix([subject_id], cap_path, project_dir)[subject_id]
@@ -159,11 +175,10 @@ def apply_preference_to_subject(subject_id: str, preference: dict, run_charm_loc
 
     # ── cap registration ─────────────────────────────────────────────────
     _report("cap_registration")
-    cap_path = preference.get("cap_path")
-    if not cap_path:
-        err = "no cap_path in preference"
-        steps["cap_registration"] = {"success": False, "skipped": False, "error": err}
-        return _stop("cap_registration", err)
+    cap_path, cap_err = _resolve_cap_path(preference.get("cap_name"))
+    if cap_err:
+        steps["cap_registration"] = {"success": False, "skipped": False, "error": cap_err}
+        return _stop("cap_registration", cap_err)
     reg = cap_discovery.cap_registration_matrix([subject_id], cap_path, project_dir)[subject_id]
     if reg["registered"]:
         steps["cap_registration"] = {"success": True, "skipped": True, "error": None}

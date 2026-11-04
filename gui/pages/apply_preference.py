@@ -108,7 +108,7 @@ def _show_preset_summary(name):
         return f"{name} ({recipe.get('atlas') or recipe.get('kind') or '?'})"
 
     bits = [
-        f"Cap: {os.path.basename(preset.get('cap_path') or '?')}",
+        f"Cap: {preset.get('cap_name') or '?'}",
         f"ROI: {_mask_bit(roi_name) if roi_name else '?'}",
         f"non-ROI: {_mask_bit(non_roi_name) if non_roi_name else '?'}",
         f"Other masks (constraints/background): {', '.join(other_masks) if other_masks else '(none)'}",
@@ -167,7 +167,7 @@ def _render_preview(preset_name, subject_ids, run_charm_value):
                         "status": "✓ already exists" if m["exists"] else "will be built"})
         if p["cap_registered"] is None:
             rows.append({"subject": sid, "step": "cap registration",
-                        "status": "✗ this preference has no cap_path"})
+                        "status": "✗ no cap_name in this preference, or it isn't found on this machine"})
         else:
             rows.append({"subject": sid, "step": "cap registration",
                         "status": "✓ already registered" if p["cap_registered"] else "will be registered"})

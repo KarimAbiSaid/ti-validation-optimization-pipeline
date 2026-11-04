@@ -3,7 +3,8 @@
   "name": "example_hippocampus_focality",
   "created_at": "2026-10-14T12:00:00",
 
-  "cap_path": "D:/path/to/a/cap.csv  (an MNI-space cap -- project caps or SimNIBS built-in; see code/resources/caps/)",
+  "_cap_name_comment": "Bare name only (no path) -- re-resolved fresh against THIS machine's project caps + SimNIBS built-ins every time the preference is applied (cap_discovery.list_available_caps()), never a path baked in at save time, so the preference stays usable across clones/colleagues.",
+  "cap_name": "acticap_64",
 
   "roi_name": "hippo_r_BNA",
   "non_roi_name": "cortical_nonROI_BNA",
