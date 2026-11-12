@@ -1259,7 +1259,8 @@ def run_exhaustive_cap_optimization(cfg: PipelineConfig, force: bool = False,
     # — electrode pairs that may never co-occur in a 4-electrode montage,
     # here because they'd fall in the same scalp quadrant. See
     # use_quadrant_constraint's docstring in config.py for the geometric
-    # midline-detection method (mirror-symmetry, not name-based).
+    # midline-detection method (fitted mirror-symmetry axis + relative
+    # tolerance, not name-based).
     quadrant_pairs: set = set()
     if cfg.optimizer.use_quadrant_constraint:
         _lf_elecs = [n for n in all_elec_names if n in _cap_pos]
@@ -1268,31 +1269,96 @@ def run_exhaustive_cap_optimization(cfg: PipelineConfig, force: bool = False,
                   f"electrodes have known positions — skipping.")
         else:
             _pos_arr = np.array([_cap_pos[n] for n in _lf_elecs])
-            _mirrored = _pos_arr.copy()
-            _mirrored[:, 0] *= -1   # reflect left/right coordinate
-            _dist_to_mirror = np.linalg.norm(_mirrored[:, None, :] - _pos_arr[None, :, :], axis=2)
-            _nearest_to_mirror = _dist_to_mirror.argmin(axis=1)
-            _is_midline = (_nearest_to_mirror == np.arange(len(_lf_elecs)))
-            _mid_idx = np.flatnonzero(_is_midline)
-            if len(_mid_idx) == 0:
-                print(f"  WARNING: quadrant constraint enabled but no midline "
-                      f"electrode was detected on this cap (none is its own "
-                      f"left/right mirror match) — skipping.")
+
+            # The cap's left/right mirror axis is NOT guaranteed to sit at
+            # x=0 — head registration/digitization can leave a consistent
+            # offset (verified on real data: a ~-8mm offset was found
+            # identically across 6 unrelated cap layouts for the same
+            # subject, i.e. a coordinate-frame bias, not per-cap noise).
+            # Assuming x=0 under-detects true midline electrodes (Fz/Pz/CPz
+            # false-negatived on a real cap this way), which then lets the
+            # wrong electrode get picked as the anterior/posterior pivot.
+            # Fit the offset x0 that minimizes the nearest-neighbour
+            # matching cost between the electrode set and its own
+            # reflection, then measure every electrode's self-mirror
+            # distance relative to that fitted axis instead of raw x.
+            from scipy.optimize import minimize_scalar
+            def _mirror_cost(_x0):
+                _m = _pos_arr.copy()
+                _m[:, 0] = 2 * _x0 - _m[:, 0]
+                _d = np.linalg.norm(_m[:, None, :] - _pos_arr[None, :, :], axis=2)
+                return np.sum(_d.min(axis=1))
+            _x0 = minimize_scalar(_mirror_cost, bounds=(_pos_arr[:, 0].min(), _pos_arr[:, 0].max()),
+                                   method='bounded').x
+
+            from scipy.spatial.distance import pdist, squareform
+            _dist = squareform(pdist(_pos_arr))
+            np.fill_diagonal(_dist, np.inf)
+            _nn_dist = _dist.min(axis=1)   # each electrode's own local nearest-neighbour spacing
+
+            # Anterior/posterior pivot: prefer the cap's TRUE excluded
+            # reference electrode's own y-coordinate (e.g. Cz) when it's
+            # geometrically known — it's unsearchable as a montage
+            # electrode, but its position is still in the cap CSV, and
+            # _cap_pos keeps every named electrode regardless of searchable
+            # status (only fiducial/ground names are dropped). A same-side
+            # substitute (the old method: most-superior electrode nearest
+            # the fitted axis) was found, on real data, to sit 40.9mm off
+            # the true vertex (CPz standing in for Cz), which silently
+            # misclassified near-equator electrodes (e.g. TP8) as anterior.
+            # Falls back to the substitute only when the excluded set isn't
+            # exactly one electrode (e.g. a cap with no dedicated reference
+            # row, where every electrode is already searchable).
+            _ref_candidates = [n for n in _cap_pos if n not in set(_lf_elecs)]
+            if len(_ref_candidates) == 1:
+                _vtx_name = _ref_candidates[0]
+                _y_pivot  = float(_cap_pos[_vtx_name][1])
+                _pivot_src = "true reference electrode"
             else:
-                _vtx_i   = _mid_idx[np.argmax(_pos_arr[_mid_idx, 2])]   # most superior midline electrode
-                _y_pivot = _pos_arr[_vtx_i, 1]
-                _quad: dict = {}
-                for _i, _n in enumerate(_lf_elecs):
-                    if not _is_midline[_i]:
-                        _quad[_n] = (float(np.sign(_pos_arr[_i, 0])), float(np.sign(_pos_arr[_i, 1] - _y_pivot)))
-                _qnames = list(_quad.keys())
-                for _ia in range(len(_qnames)):
-                    for _ib in range(_ia + 1, len(_qnames)):
-                        if _quad[_qnames[_ia]] == _quad[_qnames[_ib]]:
-                            quadrant_pairs.add(frozenset([_qnames[_ia], _qnames[_ib]]))
-                print(f"  Quadrant constraint: {len(_mid_idx)} midline electrode(s) exempt "
-                      f"(vertex: {_lf_elecs[_vtx_i]}) — {len(_quad)} electrodes split across "
-                      f"4 quadrants, {len(quadrant_pairs)} same-quadrant pairs excluded")
+                _self_mirror_dist_tmp = 2 * np.abs(_pos_arr[:, 0] - _x0)
+                _anchor_pool = np.argsort(_self_mirror_dist_tmp)[:max(1, len(_lf_elecs) // 4)]
+                _vtx_i     = _anchor_pool[np.argmax(_pos_arr[_anchor_pool, 2])]
+                _vtx_name  = _lf_elecs[_vtx_i]
+                _y_pivot   = _pos_arr[_vtx_i, 1]
+                _pivot_src = "substitute (no single reference electrode found)"
+
+            # Per-electrode, per-axis labels — midline exemption is
+            # axis-specific, not global: an electrode close to the fitted
+            # left/right mirror axis is a wildcard on THAT axis only, and
+            # separately an electrode close to the anterior/posterior pivot
+            # plane is a wildcard on THAT axis only. Being ambiguous on one
+            # axis does not make an electrode ambiguous on the other —
+            # confirmed on real data: FCz and AFz (both anterior-midline)
+            # were fully exempted under the old global-exemption rule and
+            # ended up together in a winning montage despite sitting almost
+            # at the same scalp location; separately, Pz (posterior-
+            # midline, fully exempt) co-occurred with TP8 in the same
+            # near-equator band. Threshold (0.2x local nearest-neighbour
+            # spacing per axis = the same effective tolerance as the
+            # earlier validated 0.4x self-MIRROR-distance test, since
+            # mirror distance is 2x the plane distance used here) — reuses
+            # the same validated scale, now applied per axis instead of
+            # requiring both at once.
+            _x_dist  = np.abs(_pos_arr[:, 0] - _x0)
+            _y_dist  = np.abs(_pos_arr[:, 1] - _y_pivot)
+            _x_wild  = _x_dist < 0.2 * _nn_dist
+            _y_wild  = _y_dist < 0.2 * _nn_dist
+            _x_label = np.where(_x_wild, 0.0, np.sign(_pos_arr[:, 0] - _x0))
+            _y_label = np.where(_y_wild, 0.0, np.sign(_pos_arr[:, 1] - _y_pivot))
+
+            def _axis_match(_a, _b):
+                return _a == 0 or _b == 0 or _a == _b
+
+            for _ia in range(len(_lf_elecs)):
+                for _ib in range(_ia + 1, len(_lf_elecs)):
+                    if _axis_match(_x_label[_ia], _x_label[_ib]) and _axis_match(_y_label[_ia], _y_label[_ib]):
+                        quadrant_pairs.add(frozenset([_lf_elecs[_ia], _lf_elecs[_ib]]))
+
+            _n_wild = int(np.sum(_x_wild | _y_wild))
+            print(f"  Quadrant constraint: pivot anchor {_vtx_name} (y={_y_pivot:.1f}mm, "
+                  f"{_pivot_src}), mirror axis x0={_x0:.1f}mm — {_n_wild}/{len(_lf_elecs)} "
+                  f"electrode(s) wildcard on >=1 axis — {len(quadrant_pairs)} conflicting "
+                  f"pairs excluded")
 
     # Pairs that may never co-occur in a montage, from either mechanism above
     # — adjacency and the quadrant constraint are independent opt-ins (each
