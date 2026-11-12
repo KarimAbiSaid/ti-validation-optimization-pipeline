@@ -23,6 +23,8 @@ import subprocess
 import time
 from pathlib import Path
 
+from common import winlong
+
 DEFAULT_HOST = "jed.hpc.epfl.ch"  # matches the Host alias in ~/.ssh/config — works today as-is
 SCITAS_HOST = DEFAULT_HOST  # kept for backward compatibility with any direct reference
 
@@ -587,6 +589,7 @@ def generate_ssh_key(path: str = DEFAULT_KEY_PATH) -> dict:
 # ═════════════════════════════════════════════════════════════════════════════
 
 def _local_md5(path: str) -> str | None:
+    path = winlong(path)
     if not os.path.isfile(path):
         return None
     h = hashlib.md5()
@@ -864,7 +867,7 @@ def _sync_incremental(remote_dir: str, local_parent: str, exclude_names: list[st
             for fname in files:
                 full = os.path.join(root, fname)
                 relpath = os.path.relpath(full, local_root).replace(os.sep, "/")
-                local_files[relpath] = os.path.getsize(full)
+                local_files[relpath] = os.path.getsize(winlong(full))
 
     to_transfer = []
     hash_candidates = []

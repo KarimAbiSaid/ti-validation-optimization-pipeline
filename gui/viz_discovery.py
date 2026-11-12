@@ -60,7 +60,7 @@ import os
 
 import numpy as np
 
-from common import PROJECT_DIR, get_m2m_path  # noqa: F401 (re-exported)
+from common import PROJECT_DIR, get_m2m_path, winlong  # noqa: F401 (re-exported)
 
 # SimNIBS 4 charm tags: 1 = WM, 2 = GM, 5 = scalp, 7/8 = compact/spongy bone.
 # Surface tags are 1000 + the volume tag — pre-existing 2D triangle elements
@@ -304,6 +304,7 @@ def extract_figure_cache(
     the caller to sanity-check against --vmax before rendering}."""
     import simnibs
 
+    out_dir = winlong(out_dir)
     os.makedirs(out_dir, exist_ok=True)
     field_msh = simnibs.read_msh(str(field_mesh_path))
     names = [f.field_name for f in field_msh.elmdata]
@@ -602,6 +603,7 @@ def render_figure(
     from matplotlib.cm import ScalarMappable
     from matplotlib.colors import Normalize
 
+    cache_dir = winlong(cache_dir)
     scalp_path = os.path.join(cache_dir, "scalp_surface.npz")
     scalp = (_load_surface(scalp_path, smooth_iters, smooth_pass_band)
             if (not no_shell and os.path.isfile(scalp_path)) else None)
@@ -654,8 +656,13 @@ def render_figure(
     if title:
         fig.suptitle(title, fontsize=13)
 
-    os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
-    fig.savefig(out_path, dpi=dpi, bbox_inches="tight", facecolor="white")
+    # Written via the long-path form (same 260-char MAX_PATH issue as
+    # extract_figure_cache's out_dir), but out_path itself is returned/
+    # reported un-prefixed -- callers (job status, the GUI's own <img src>
+    # resolution) expect the plain path they asked for.
+    write_path = winlong(out_path)
+    os.makedirs(os.path.dirname(write_path) or ".", exist_ok=True)
+    fig.savefig(write_path, dpi=dpi, bbox_inches="tight", facecolor="white")
     plt.close(fig)
 
     return {"out_path": out_path, "regions_drawn": [label for label, *_ in highlights]}

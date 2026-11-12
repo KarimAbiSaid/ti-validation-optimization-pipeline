@@ -758,8 +758,17 @@ def _on_preview_click(_n_clicks, run_idx, roi_name, mode, cap_name, rows):
     if not os.path.isfile(electrodes_csv):
         return None, mode, True, html.Div(f"Registered cap CSV not found: {electrodes_csv}",
                                           style={"color": "#a00"})
+    # A TIoptimization run's own label already embeds its ROI name (e.g.
+    # "..._roi-left_hc_medial_temporal_ROI_goal-..."), so don't repeat it —
+    # these labels are already long, and doubling up on Windows can push
+    # the derived cache dir (viz_discovery.build_figure's cache_dir) past
+    # the 260-char MAX_PATH limit (WinError 206). Only skip it when it's
+    # genuinely redundant: a roi_name not already in the label (e.g.
+    # previewing a different region against the same run) still needs it
+    # for uniqueness.
+    roi_suffix = "" if roi_name in r["label"] else f"_{roi_name}"
     out_path = os.path.join(PROJECT_DIR, "derivatives", "SimNIBS", f"sub-{subject_id}",
-                            "comparison", "figures", f"{r['label']}_{roi_name}_preview_3views.png")
+                            "comparison", "figures", f"{r['label']}{roi_suffix}_preview_3views.png")
     base_dir = os.path.join(PROJECT_DIR, "derivatives", "SimNIBS", f"sub-{subject_id}",
                             "comparison", "figures", "_jobs")
     _job_id, job_dir = jr.new_job_dir(base_dir)

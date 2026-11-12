@@ -671,11 +671,23 @@ layout = html.Div([
                       value=cd.ELECTRODE_DEFAULTS["gel_thickness"], style={"width": "100%"}),
         ], style={"minWidth": "140px", "marginRight": "1rem"}),
         html.Div([
+            html.Label("current per channel during search (mA)"),
+            dcc.Input(id="cg-elec-current", type="number", step=0.5,
+                      value=cd.ELECTRODE_DEFAULTS["current_mA"], style={"width": "100%"}),
+        ], style={"minWidth": "200px", "marginRight": "1rem"}),
+        html.Div([
             html.Label("max total current (mA)"),
             dcc.Input(id="cg-elec-max-current", type="number", step=0.5,
                       value=cd.ELECTRODE_DEFAULTS["max_total_current"], style={"width": "100%"}),
         ], style={"minWidth": "160px", "marginRight": "1rem"}),
-    ], style={"display": "flex", "flexWrap": "wrap", "marginBottom": "1.5rem"}),
+    ], style={"display": "flex", "flexWrap": "wrap", "marginBottom": "0.25rem"}),
+    html.P("\"current per channel during search\" is what both channels run at while the "
+           "exhaustive electrode-position search picks the winning montage — raise it (e.g. to "
+           "3 mA) to search at a higher current. It's independent of the amplitude sweep above, "
+           "which only ever refines the already-picked montage's per-channel split within its "
+           "own min/max mA range afterward — if you want the sweep to explore that higher range "
+           "too, raise its max mA (and \"max total current\" above) to match.",
+           style={"fontSize": "12px", "color": "#666", "marginBottom": "1.5rem"}),
 
     html.H3("Pipeline sections to run"),
     dcc.Checklist(
@@ -1084,7 +1096,7 @@ def _build_overrides(roi_name, roi_atlas, non_roi_name, goals,
                      tiers_weight_3, tiers_weight_4,
                      loc_weight_main, loc_weight_background, loc_weight_background_hotspot,
                      loc_weight_tier_penalty,
-                     elec_diameter, elec_gel, elec_max_current, flags_checklist):
+                     elec_diameter, elec_gel, elec_current_ma, elec_max_current, flags_checklist):
     """Shared by _on_generate_click (actually generate configs for selected
     subjects) and _on_save_preference_click (bundle the same settings into
     a reusable Preference, no subject involved) — both read from the exact
@@ -1225,6 +1237,7 @@ def _build_overrides(roi_name, roi_atlas, non_roi_name, goals,
     electrode_overrides = {
         "dimensions": [elec_diameter, elec_diameter],
         "gel_thickness": elec_gel,
+        "current_mA": elec_current_ma if elec_current_ma is not None else cd.ELECTRODE_DEFAULTS["current_mA"],
         "max_total_current": elec_max_current,
     }
     all_flag_keys = ("run_recon_all", "run_charm", "run_roi_masks", "run_optimization",
@@ -1282,6 +1295,7 @@ def _build_overrides(roi_name, roi_atlas, non_roi_name, goals,
     State("cg-opt-loc-weight-tier-penalty", "value"),
     State("cg-elec-diameter", "value"),
     State("cg-elec-gel-thickness", "value"),
+    State("cg-elec-current", "value"),
     State("cg-elec-max-current", "value"),
     State("cg-flags-checklist", "value"),
     prevent_initial_call=True,
@@ -1297,7 +1311,7 @@ def _on_generate_click(_n_clicks, rows, selected_rows, book_name, roi_name, non_
                        tiers_weight_3, tiers_weight_4,
                        loc_weight_main, loc_weight_background, loc_weight_background_hotspot,
                        loc_weight_tier_penalty,
-                       elec_diameter, elec_gel, elec_max_current, flags_checklist):
+                       elec_diameter, elec_gel, elec_current_ma, elec_max_current, flags_checklist):
     rows = rows or []
     selected_rows = selected_rows or []
     subject_ids = [rows[i]["subject"] for i in selected_rows if i < len(rows)]
@@ -1323,7 +1337,7 @@ def _on_generate_click(_n_clicks, rows, selected_rows, book_name, roi_name, non_
         bg_enable, bg_mask_name, bg_max_elements, bg_hotspot_pct,
         tiers_enable, tiers_csv_path, tiers_weight_1, tiers_weight_2, tiers_weight_3, tiers_weight_4,
         loc_weight_main, loc_weight_background, loc_weight_background_hotspot, loc_weight_tier_penalty,
-        elec_diameter, elec_gel, elec_max_current, flags_checklist)
+        elec_diameter, elec_gel, elec_current_ma, elec_max_current, flags_checklist)
     if error is not None:
         return error
 
@@ -1427,6 +1441,7 @@ def _resolve_source_cap_path(registered_cap_value: str | None) -> tuple[str | No
     State("cg-opt-loc-weight-tier-penalty", "value"),
     State("cg-elec-diameter", "value"),
     State("cg-elec-gel-thickness", "value"),
+    State("cg-elec-current", "value"),
     State("cg-elec-max-current", "value"),
     State("cg-flags-checklist", "value"),
     prevent_initial_call=True,
@@ -1443,7 +1458,7 @@ def _on_save_preference_click(_n_clicks, preset_name, overwrite_value, registere
                               tiers_weight_3, tiers_weight_4,
                               loc_weight_main, loc_weight_background, loc_weight_background_hotspot,
                               loc_weight_tier_penalty,
-                              elec_diameter, elec_gel, elec_max_current, flags_checklist):
+                              elec_diameter, elec_gel, elec_current_ma, elec_max_current, flags_checklist):
     name_err = pd.validate_name((preset_name or "").strip())
     if name_err:
         return html.Div(f"✗ {name_err}", style={"color": "#a00"})
@@ -1488,7 +1503,7 @@ def _on_save_preference_click(_n_clicks, preset_name, overwrite_value, registere
         bg_enable, bg_mask_name, bg_max_elements, bg_hotspot_pct,
         tiers_enable, tiers_csv_path, tiers_weight_1, tiers_weight_2, tiers_weight_3, tiers_weight_4,
         loc_weight_main, loc_weight_background, loc_weight_background_hotspot, loc_weight_tier_penalty,
-        elec_diameter, elec_gel, elec_max_current, flags_checklist)
+        elec_diameter, elec_gel, elec_current_ma, elec_max_current, flags_checklist)
     if error is not None:
         return error
 

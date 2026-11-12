@@ -47,6 +47,22 @@ PROJECT_DIR = os.environ.get("BIDS_TI_PROJECT_DIR") or _load_data_dir_setting() 
 DATA_SUBDIRS = ["rawdata", "derivatives/SimNIBS", "derivatives/freesurfer"]
 
 
+def winlong(path: str) -> str:
+    """Opts into Windows' extended-length path API (the "\\\\?\\" prefix),
+    which has no MAX_PATH (260-char) limit -- unlike the legacy API
+    os.makedirs/open/os.path.getsize/np.savez_compressed otherwise go
+    through. This project's auto-generated filenames (subject + ROI +
+    goal + job id + timestamp, sometimes with a region name layered on
+    top) can exceed 260 chars easily -- seen as WinError 206 on
+    makedirs/write, WinError 3 ("cannot find the path specified") on
+    getsize/stat of an already-existing long path, or a silent wrong
+    answer from os.path.isfile. A no-op on non-Windows and for paths
+    already prefixed."""
+    if os.name != "nt" or path.startswith("\\\\?\\"):
+        return path
+    return "\\\\?\\" + os.path.abspath(path)
+
+
 def setup_data_dir_skeleton(data_dir: str) -> list[str]:
     """Creates the expected top-level folders under data_dir (idempotent —
     safe to call on an already-set-up directory). Returns the list of
