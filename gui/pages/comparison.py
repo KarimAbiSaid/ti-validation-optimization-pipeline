@@ -984,18 +984,26 @@ def _poll_jobs(_n_intervals, jobs):
 
 def _build_status_and_comparison(jobs):
     """Shared by the on-screen tables and the CSV export — {"status_rows",
-    "setup_cols", "all_stat_keys", "comparison_rows"} (comparison_rows use
-    plain setup-label keys, not the "col_{i}" ids the DataTable needs — the
-    UI renderer remaps those separately)."""
+    "setup_cols", "all_stat_keys", "comparison_rows"}. setup_cols is a list
+    of {"id", "label"}: "id" (col_0, col_1, ...) is guaranteed unique per
+    entry and is what comparison_rows is keyed by; "label" is the display
+    header, which repeats the row's own label as-is unless two or more
+    entries share it, in which case the subject is appended to tell them
+    apart (e.g. two rows both labeled "striatum_cap" for different
+    subjects become "striatum_cap_73A01"/"striatum_cap_73A02"). Keying
+    comparison_rows and the DataTable/CSV columns by the raw label instead
+    of "id" used to collapse every same-labeled column onto whichever
+    entry was processed last — each repeated column silently showed that
+    one entry's values instead of its own."""
     entries = [jobs[k] for k in sorted(jobs.keys(), key=int)]
 
     status_rows = []
     all_stat_keys = []
-    setup_cols = []
+    setup_labels = []
     for entry in entries:
         row = entry["row"]
         setup_label = row.get("label") or f"sub-{row.get('subject')}"
-        setup_cols.append(setup_label)
+        setup_labels.append(setup_label)
         result = entry.get("result") or {}
         status_rows.append({
             "setup": setup_label, "subject": row.get("subject"), "mode": entry["mode"],
@@ -1007,13 +1015,20 @@ def _build_status_and_comparison(jobs):
                 if k not in all_stat_keys:
                     all_stat_keys.append(k)
 
+    dup_labels = {l for l in setup_labels if setup_labels.count(l) > 1}
+    setup_cols = [
+        {"id": f"col_{i}",
+         "label": f"{label}_{entries[i]['row'].get('subject')}" if label in dup_labels else label}
+        for i, label in enumerate(setup_labels)
+    ]
+
     comparison_rows = []
     for stat_key in all_stat_keys:
         row_data = {"metric": stat_key}
-        for entry, setup_label in zip(entries, setup_cols):
+        for entry, col in zip(entries, setup_cols):
             stats = (entry.get("result") or {}).get("stats") or {}
             val = stats.get(stat_key)
-            row_data[setup_label] = f"{val:.4f}" if isinstance(val, float) else ("" if val is None else str(val))
+            row_data[col["id"]] = f"{val:.4f}" if isinstance(val, float) else ("" if val is None else str(val))
         comparison_rows.append(row_data)
 
     return {"status_rows": status_rows, "setup_cols": setup_cols,
@@ -1035,7 +1050,7 @@ def _render_results(jobs):
         return html.Div([html.H4("Status"), status_table])
 
     comparison_columns = [{"name": "Metric", "id": "metric"}] + [
-        {"name": col, "id": col} for col in built["setup_cols"]
+        {"name": col["label"], "id": col["id"]} for col in built["setup_cols"]
     ]
     comparison_table = _styled_table("cx-comparison-table", comparison_columns, data=built["comparison_rows"])
 
@@ -1211,9 +1226,9 @@ def _on_export_click(_n_clicks, jobs, filename):
 
     if built["all_stat_keys"]:
         writer.writerow([])
-        writer.writerow(["Metric"] + built["setup_cols"])
+        writer.writerow(["Metric"] + [col["label"] for col in built["setup_cols"]])
         for r in built["comparison_rows"]:
-            writer.writerow([r["metric"]] + [r.get(col, "") for col in built["setup_cols"]])
+            writer.writerow([r["metric"]] + [r.get(col["id"], "") for col in built["setup_cols"]])
 
     name = (filename or "").strip() or "comparison.csv"
     if not name.lower().endswith(".csv"):

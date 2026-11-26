@@ -132,6 +132,9 @@ class ElectrodeConfig:
     dimensions: List[float] = field(default_factory=lambda: [14.0, 14.0])  # mm
     gel_thickness: float = 1.0      # mm
     current_mA: float = 2.0         # mA per channel
+    ch2_current_mA: Optional[float] = None  # mA for channel 2 only; None = same as
+                                             # current_mA (today's symmetric behaviour,
+                                             # unchanged for every existing config)
     max_total_current: float = 4.0  # mA total
     n_electrodes: int = 4           # electrodes per channel pair (2 pairs = 4 total)
 
@@ -265,6 +268,16 @@ class OptimizerConfig:
     # neighbour-expansion doesn't add any new electrode to the candidate set
     # (further rounds would just repeat the same search).
     early_stop_threshold: float = 0.03
+
+    # One-off validation knob (2026-11-18): the coarse round's farthest-point
+    # sample normally always starts from the electrode nearest the montage
+    # centroid (fully deterministic). Setting this to an int makes it start
+    # from a seeded-random electrode instead, so running the same search
+    # several times with different seeds gives independent coarse starting
+    # points ("multi-start") -- used to check whether the hierarchical
+    # search's single deterministic start is missing better local optima.
+    # None (default) is byte-identical to today's behaviour.
+    coarse_restart_seed: Optional[int] = None
 
     # ── Amplitude sweep (opt-in) ─────────────────────────────────────────
     # After the electrode-location search (flat or hierarchical) finishes,
@@ -489,6 +502,51 @@ class OptimizerConfig:
     # provisional, same as background_hotspot above.
     location_score_weights: dict = field(default_factory=lambda: {
         "main": 1.0, "background": 0.2, "background_hotspot": 0.5, "tier_penalty": 1.0,
+    })
+
+    # ── Holistic location scoring (opt-in, one-off, 2026-11-19) ──────────
+    # Alternative to use_composite_location_score for the main search (the
+    # two are mutually exclusive by convention -- do not enable both).
+    # Motivated by the ratio-transplant-matrix validation work: raw ROC()
+    # picks a single fixed threshold pair and is blind to focality_ratio /
+    # roi_mean, which is why the hierarchical search kept landing on
+    # montages that a later holistic (roc+focality+roi) read of the same
+    # matrix showed were NOT actually the best available at that current
+    # ratio.
+    #
+    # Mechanics agreed with the user:
+    #   1. Hard-constraint prune FIRST, same as today (roi_mean >=
+    #      focality_threshold[1]) -- a montage that can't meet the floor is
+    #      never scored or ranked at all, it's simply dropped.
+    #   2. Among survivors only, rank by a pool-relative (min-max over the
+    #      surviving candidates, like amplitude_sweep_weights -- NOT the
+    #      absolute-coefficient style of location_score_weights) weighted
+    #      sum of AUC(), focality_ratio, and roi_mean. AUC() replaces ROC()
+    #      here specifically because it's threshold-free (integrates
+    #      sensitivity/specificity over the whole curve, not one operating
+    #      point) -- the deliberate point of "holistic": no absolute-value
+    #      term decides the RANKING, only whether a candidate survives the
+    #      prune in step 1.
+    #
+    # Architecture note: this REQUIRES the main search to collect a full
+    # candidate pool instead of streaming a running best (see
+    # use_composite_location_score's docstring on why it deliberately
+    # avoided this) -- min-max normalization needs every surviving
+    # candidate's value before any of them can be scored. Memory cost is
+    # the candidate-pool size (hard-constraint survivors only) -- fine for
+    # the hierarchical search's narrowed candidate sets (hundreds to low
+    # thousands), not yet checked for a full flat search over a large cap.
+    use_holistic_location_score: bool = False
+
+    # Weights (sum to 1.0), min-max normalized over the hard-constraint-
+    # surviving pool, all maximized (higher raw value = better for all
+    # three). Ordering reflects: AUC = most robust (rank-based, scale-
+    # invariant distributional separation) > focality_ratio = adds
+    # magnitude-ratio information AUC doesn't carry > roi_mean = absolute-
+    # dose preference on top of both. User-set values (2026-11-19), not
+    # yet pilot-calibrated the way location_score_weights was.
+    holistic_location_score_weights: dict = field(default_factory=lambda: {
+        "auc": 0.45, "focality_ratio": 0.35, "roi_mean": 0.2,
     })
 
 
